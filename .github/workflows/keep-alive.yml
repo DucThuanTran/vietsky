@@ -1,0 +1,33 @@
+name: Keep live demo awake
+
+on:
+  schedule:
+    - cron: "17 */4 * * *"
+  workflow_dispatch:
+
+jobs:
+  visit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - run: pip install playwright && playwright install --with-deps chromium
+      - name: Open the app, wake it if asleep, check it renders
+        shell: python
+        run: |
+          import re
+          from playwright.sync_api import sync_playwright
+
+          with sync_playwright() as p:
+              page = p.chromium.launch().new_page()
+              page.goto("https://vietsky.streamlit.app", timeout=60_000)
+              page.wait_for_timeout(10_000)
+              wake = page.get_by_role("button", name=re.compile("get this app back up", re.I))
+              if wake.count():
+                  print("App was asleep, waking it up")
+                  wake.click()
+              app = page.frame_locator("iframe[title='streamlitApp']")
+              app.get_by_text("Vietnam Sky").first.wait_for(timeout=180_000)
+              print("App is up")
