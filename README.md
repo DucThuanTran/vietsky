@@ -5,6 +5,8 @@ Data flows raw → staging → quality gate → star schema. Airflow orchestrate
 
 **Stack:** Python 3.13 · PostgreSQL 16 · Apache Airflow 3 · Docker Compose · pandas · DuckDB · Parquet · Streamlit · Plotly · pytest
 
+**Live demo:** [vietsky.streamlit.app](https://vietsky.streamlit.app). The hosted dashboard reads a Parquet snapshot of the mart with DuckDB, so it needs no database. If the app has been idle, click "Yes, get this app back up!" and wait about 30 seconds.
+
 ## Architecture
 
 ```mermaid
@@ -32,6 +34,7 @@ flowchart LR
 7. **Serving:** a two-page Streamlit dashboard.
    - **Analytics:** PM2.5 map, trends, hour × month heatmap, rain and wind correlation.
    - **Operations:** freshness, recent runs, rows per stage, quality pass rate.
+   - **Demo mode:** without database settings (or with `VIETSKY_DEMO=1`), the same SQL runs on DuckDB over a Parquet snapshot in `dashboard/demo/` (~8 MB), exported by `pipelines/export_demo.py`. This is what the live demo uses.
 8. **Operations:** every run has a `run_id`. Each stage writes one row to `ops.pipeline_runs` with status, timing, `rows_in`/`rows_out` and the error, so you can tell whether the pipeline ran and which stage broke.
 
 ## Screenshots
@@ -54,7 +57,8 @@ flowchart LR
 config/provinces.csv     34 provinces with coordinates (built by src/vietsky/geocode.py, 6 fixed manually)
 dags/vietsky_daily.py    Airflow DAG
 dashboard/app.py         Streamlit dashboard (analytics + operations)
-pipelines/               run_pipeline.py (daily), backfill.py (history), export_lake.py + benchmark.py (Parquet)
+dashboard/demo/          Parquet snapshot of the mart for the live demo
+pipelines/               run_pipeline.py (daily), backfill.py (history), export_lake.py + benchmark.py (Parquet), export_demo.py (demo snapshot)
 sql/                     00_ops (logging tables), 01_staging, 02_mart, mart/ (build SQL), explore + dq_checks (ad-hoc)
 src/vietsky/             config, extract, transform, load, stages, quality, mart, run_log, validate, chaos
 tests/                   pytest unit tests
@@ -88,6 +92,11 @@ Requirements: Docker, Python 3.12+.
    Dashboard:
    ```bash
    PYTHONPATH=src .venv/bin/streamlit run dashboard/app.py
+   ```
+   Refresh the demo snapshot, then preview demo mode:
+   ```bash
+   PYTHONPATH=src .venv/bin/python pipelines/export_demo.py
+   VIETSKY_DEMO=1 .venv/bin/streamlit run dashboard/app.py
    ```
 5. Backfill history (split into yearly chunks, safe to re-run):
    ```bash
