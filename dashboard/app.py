@@ -22,7 +22,7 @@ DEMO_TABLES = {
 @st.cache_resource
 def demo_db() -> duckdb.DuckDBPyConnection:
     con = duckdb.connect()
-    con.execute("SET TimeZone = 'UTC'")
+    con.execute("SET GLOBAL TimeZone = 'UTC'")
     for schema, tables in DEMO_TABLES.items():
         con.execute(f"CREATE SCHEMA IF NOT EXISTS {schema}")
         for table in tables:
@@ -237,7 +237,7 @@ def ops_page() -> None:
 
 if DEMO:
     st.sidebar.info(f"Demo snapshot as of {now_utc():%Y-%m-%d %H:%M} UTC. "
-                    "The live pipeline runs daily with Airflow and PostgreSQL.")
+                    "The pipeline follows a daily schedule when the local Airflow stack is started with Docker Compose.")
 
 st.navigation([
     st.Page(sky_page, title="Vietnam Sky", icon="🌏", default=True),

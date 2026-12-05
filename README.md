@@ -1,11 +1,36 @@
 # VietSky
 
-An hourly weather and air-quality data pipeline for Vietnam's 34 provinces (post-merger boundaries, effective 2025-07-01), covering August 2022 to today: **~2.58 million records**.
+An hourly weather and air-quality data pipeline for Vietnam's 34 provinces (post-merger boundaries, effective 2025-07-01), covering August 2022 to November 2026: **~2.58 million records**.
 Data flows raw → staging → quality gate → star schema. Airflow orchestrates the pipeline, 9 automated data quality checks guard it (including a daily raw = staging = mart reconciliation), and a two-page dashboard serves analytics and operations. Six incident scenarios were drilled, with postmortems and a runbook.
 
 **Stack:** Python 3.13 · PostgreSQL 16 · Apache Airflow 3 · Docker Compose · pandas · DuckDB · Parquet · Streamlit · Plotly · pytest
 
 **Live demo:** [vietsky.streamlit.app](https://vietsky.streamlit.app). The hosted dashboard reads a Parquet snapshot of the mart with DuckDB, so it needs no database. If the app has been idle, click "Yes, get this app back up!" and wait about 30 seconds.
+
+## Who is it for
+
+- **Learners and data engineers** who want a small but complete pipeline to run, read and break: ingestion, quality gate, star schema, orchestration, monitoring and incident drills.
+- **Analysts and researchers** who need hourly weather and PM2.5 history for Vietnam's 34 new provinces in a ready-to-query star schema.
+- **Developers** who want a starting point for another Open-Meteo pipeline: swap the locations in `config/provinces.csv` and the variables in `src/vietsky/config.py`, then adjust the Vietnam-specific checks (34 provinces, coordinate bounds, timezone).
+
+## Quick start
+
+Run the dashboard on the bundled data snapshot. You only need Git and Python 3.12+ (no Docker, database or API key). Commands are for macOS and Linux.
+
+1. Get the code:
+   ```bash
+   git clone https://github.com/DucThuanTran/vietsky.git && cd vietsky
+   ```
+2. Install the dependencies (use any Python 3.12+ in place of `python3.13`):
+   ```bash
+   python3.13 -m venv .venv && .venv/bin/pip install -r requirements.txt
+   ```
+3. Start the dashboard, then open `http://localhost:8501`:
+   ```bash
+   VIETSKY_DEMO=1 .venv/bin/streamlit run dashboard/app.py
+   ```
+
+To fetch fresh data and build the warehouse yourself, continue with [Run the full pipeline](#run-the-full-pipeline).
 
 ## Architecture
 
@@ -20,7 +45,7 @@ flowchart LR
     E --> M
     B & C & M -->|reconcile| X
     M --> S[Streamlit dashboard<br/>Vietnam Sky · Operations]
-    AF[Airflow DAG vietsky_daily<br/>daily 07:00, 2 retries] -.orchestrates.-> A
+    AF[Airflow DAG vietsky_daily<br/>schedule: daily 07:00, 2 retries] -.orchestrates.-> A
     AF -.per-stage log.-> H[(ops.pipeline_runs)]
 ```
 
@@ -30,7 +55,7 @@ flowchart LR
 3. **Transform + load:** one row per hour. Local times get their timezone attached and are stored in UTC, and API field names are mapped to database column names. Rows are upserted into staging on the natural key (province, hour), so re-runs never create duplicates and values the source revises get updated.
 4. **Mart:** once the quality gate passes, the `build_mart` stage builds a star schema in the `mart` schema. Fact grain is 1 province × 1 hour. Hour, day, month and season are precomputed in Vietnam time. Dimensions are upserted to keep keys stable, facts are fully rebuilt. Staging and mart row counts must match, otherwise the transaction rolls back and the previous mart is kept.
 5. **Quality:** the `quality_check` stage (`src/vietsky/quality.py`) runs **before** the mart as a gate (Write-Audit-Publish). It checks the freshly loaded window (8 days) and writes every result to `ops.dq_results`. A `CRITICAL` failure stops the mart build, while a `WARNING` is only recorded. The `reconcile` stage runs after the mart. Details are in [Data quality and incident drills](#data-quality-and-incident-drills).
-6. **Orchestration:** the Airflow DAG `vietsky_daily` runs at 07:00 Vietnam time. Both sources run in parallel and every task retries twice, except the check stages. Retries are safe because every stage is idempotent: upserts, full mart refresh, and stage logs that overwrite by `run_id`.
+6. **Orchestration:** the Airflow DAG `vietsky_daily` is configured with a daily schedule (07:00 Vietnam time). It runs when the local Airflow stack is started with Docker Compose; there is no always-on production deployment. Both sources run in parallel and every task retries twice, except the check stages. Retries are safe because every stage is idempotent: upserts, full mart refresh, and stage logs that overwrite by `run_id`.
 7. **Serving:** a two-page Streamlit dashboard.
    - **Analytics:** PM2.5 map, trends, hour × month heatmap, rain and wind correlation.
    - **Operations:** freshness, recent runs, rows per stage, quality pass rate.
@@ -65,54 +90,60 @@ tests/                   pytest unit tests
 docs/                    runbook, incident postmortems, screenshots
 ```
 
-## Getting started
+## Run the full pipeline
 
-Requirements: Docker, Python 3.12+.
+Needs Docker, plus steps 1 and 2 of the [Quick start](#quick-start).
 
-1. Create a `.env` file in the project root with `POSTGRES_DB`, `POSTGRES_USER` and `POSTGRES_PASSWORD`. Never commit this file.
-2. Install dependencies and start the database (Postgres listens on port 5433):
+1. Create a `.env` file in the project root (never commit it), then start PostgreSQL on port 5433:
+   ```
+   POSTGRES_DB=vietsky
+   POSTGRES_USER=vietsky
+   POSTGRES_PASSWORD=choose-a-password
+   ```
    ```bash
-   python -m venv .venv && .venv/bin/pip install -r requirements.txt
    docker compose up -d
    ```
-3. Create the tables, first time only. Note that `01_staging.sql` contains `DROP TABLE`, so re-running it wipes staging:
+2. Wait about 10 seconds for the first start, then create the tables. Do this **once only**: `01_staging.sql` drops and recreates the staging tables.
    ```bash
-   psql -h localhost -p 5433 -U <user> -d <db> -f sql/00_ops.sql
-   psql -h localhost -p 5433 -U <user> -d <db> -f sql/01_staging.sql
-   psql -h localhost -p 5433 -U <user> -d <db> -f sql/02_mart.sql
+   cat sql/00_ops.sql sql/01_staging.sql sql/02_mart.sql | docker compose exec -T postgres sh -c 'psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB"'
    ```
-4. Run the daily pipeline: extract → load → quality_check → build_mart → reconcile, over the 8 days up to `--date` (defaults to today):
+3. Run the pipeline (about 2 minutes), then open the dashboard on your own data:
    ```bash
-   PYTHONPATH=src .venv/bin/python pipelines/run_pipeline.py --date 2026-11-23
-   ```
-   Or orchestrate it with Airflow (UI at `http://localhost:8080`, DAG `vietsky_daily`). The first time, create an `airflow` database in Postgres (`CREATE DATABASE airflow;`):
-   ```bash
-   docker compose --profile airflow up -d
-   ```
-   Dashboard:
-   ```bash
+   PYTHONPATH=src .venv/bin/python pipelines/run_pipeline.py
    PYTHONPATH=src .venv/bin/streamlit run dashboard/app.py
    ```
-   Refresh the demo snapshot, then preview demo mode:
-   ```bash
-   PYTHONPATH=src .venv/bin/python pipelines/export_demo.py
-   VIETSKY_DEMO=1 .venv/bin/streamlit run dashboard/app.py
-   ```
-5. Backfill history (split into yearly chunks, safe to re-run):
-   ```bash
-   PYTHONPATH=src .venv/bin/python pipelines/backfill.py --start 2022-08-04
-   ```
-6. Verify:
-   ```bash
-   .venv/bin/python -m pytest
-   ```
-   Quality results of the latest run:
-   ```sql
-   SELECT source, check_name, severity, status, failed_rows
-   FROM ops.dq_results
-   WHERE run_id = (SELECT run_id FROM ops.dq_results ORDER BY checked_at DESC LIMIT 1)
-   ORDER BY status, source, check_name;
-   ```
+
+The pipeline runs extract → load → quality_check → build_mart → reconcile over the 8 days up to today. Re-running is safe. Use `--date YYYY-MM-DD` for another day and `--source weather` or `--source air_quality` for one source.
+
+### More commands
+
+Backfill history (split into yearly chunks, safe to re-run):
+```bash
+PYTHONPATH=src .venv/bin/python pipelines/backfill.py --start 2022-08-04
+```
+
+Start the local Airflow stack (UI at `http://localhost:8080`). The DAG `vietsky_daily` then follows its daily schedule for as long as the stack is running. The first time, create an `airflow` database in Postgres (`CREATE DATABASE airflow;`):
+```bash
+docker compose --profile airflow up -d
+```
+
+Refresh the demo snapshot from your database:
+```bash
+PYTHONPATH=src .venv/bin/python pipelines/export_demo.py
+```
+
+Run the tests (no database needed):
+```bash
+.venv/bin/python -m pytest
+```
+
+Quality results of the latest run:
+```sql
+SELECT source, check_name, severity, status, failed_rows
+FROM ops.dq_results
+WHERE run_id = (SELECT run_id FROM ops.dq_results ORDER BY checked_at DESC LIMIT 1)
+ORDER BY status, source, check_name;
+```
 
 ## Data profiling
 
@@ -210,6 +241,14 @@ Every run writes each check result to `ops.dq_results` (grain: 1 check × 1 sour
 - **Test the tests.** Comparing `'FAIL'` with `'fail'` once meant the pipeline could never stop. Injecting faults on purpose is the only way to know a check actually works.
 - **Measure freshness with a timestamp you control** (`loaded_at`), not the data's `ts_utc`: forecast data contains future hours, so that check would always pass.
 - **Optimizations have costs.** Partitioned Parquet was slower than a single file at 92 MB (small files problem). Measure before you trust.
+
+## Contributing
+
+Issues and pull requests are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md) for setup, project rules and ideas for a first contribution.
+
+## License
+
+The code is released under the [MIT License](LICENSE). The data, including the snapshot in `dashboard/demo/`, comes from Open-Meteo and stays under CC BY 4.0: credit the source if you reuse it.
 
 ## Data sources
 Weather and air-quality data from [Open-Meteo](https://open-meteo.com/) (CC BY 4.0). Air quality is based on the CAMS model (Copernicus). Coordinates for the 34 provinces: `config/provinces.csv`.
